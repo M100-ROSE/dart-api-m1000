@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (roda testes no build)
+        run: docker build -t dart-api-m1000 .
+      - name: Smoke test /saude
+        run: |
+          docker run -d --name dart-api-m1000 -p 8080:8080 -e DADOS_CAMINHO=/dados/financas.json -v dart-ci-dados:/dados dart-api-m1000
+          ok=""
+          for i in $(seq 1 60); do
+            if curl -fs http://localhost:8080/saude; then ok="sim"; break; fi
+            sleep 1
+          done
+          if [ -z "$ok" ]; then
+            echo "Falha no smoke test"
+            docker logs dart-api-m1000 || true
+            exit 1
+          fi
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f dart-api-m1000 || true
+          docker volume rm dart-ci-dados || true
