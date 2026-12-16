@@ -47,6 +47,22 @@ int _inteiro(Map<String, dynamic> json, String campo) {
   throw FormatException('$campo é obrigatório e deve ser inteiro (centavos)');
 }
 
+/// Primeiro campo não vazio entre [campos] (aliases de entrada).
+String _textoPrimeiro(Map<String, dynamic> json, List<String> campos) {
+  for (final campo in campos) {
+    final v = json[campo];
+    if (v is String && v.trim().isNotEmpty) return v;
+  }
+  throw FormatException('${campos.first} é obrigatório');
+}
+
+int _inteiroPrimeiro(Map<String, dynamic> json, List<String> campos) {
+  for (final campo in campos) {
+    if (json.containsKey(campo)) return _inteiro(json, campo);
+  }
+  throw FormatException('${campos.first} é obrigatório e deve ser inteiro (centavos)');
+}
+
 Map<String, Object?> _metaComPercentual(Loja loja, Meta meta) {
   return {...meta.toJson(), 'percentual': loja.percentualMeta(meta.id)};
 }
@@ -56,6 +72,9 @@ Future<void> _tratar(Loja loja, String caminhoDados, HttpRequest req) async {
   final segmentos = req.uri.path.split('/').where((s) => s.isNotEmpty).toList();
 
   bool ehAportes = segmentos.length == 3 && segmentos[0] == 'metas' && segmentos[2] == 'aportar';
+  // Rota específica avaliada ANTES de ehTransacaoId: "parceladas" não é um id.
+  bool ehParceladas =
+      segmentos.length == 2 && segmentos[0] == 'transacoes' && segmentos[1] == 'parceladas';
   bool ehTransacaoId = segmentos.length == 2 && segmentos[0] == 'transacoes';
 
   if (segmentos.length == 1 && segmentos[0] == 'saude') {
@@ -83,10 +102,20 @@ Future<void> _tratar(Loja loja, String caminhoDados, HttpRequest req) async {
 
   if (segmentos.length == 1 && segmentos[0] == 'transacoes') {
     if (metodo == 'GET') {
+      final grupoBruto = req.uri.queryParameters['grupoParcelamento'];
+      int? grupo;
+      if (grupoBruto != null && grupoBruto.trim().isNotEmpty) {
+        grupo = int.tryParse(grupoBruto.trim());
+        if (grupo == null) {
+          _responderJson(req.response, 400, {'erro': 'grupoParcelamento deve ser inteiro'});
+          return;
+        }
+      }
       final lista = loja.listarTransacoes(
         tipo: req.uri.queryParameters['tipo'],
         categoria: req.uri.queryParameters['categoria'],
         mes: req.uri.queryParameters['mes'],
+        grupoParcelamento: grupo,
       );
       _responderJson(req.response, 200, {
         'transacoes': lista.map((t) => t.toJson()).toList(),
@@ -108,6 +137,33 @@ Future<void> _tratar(Loja loja, String caminhoDados, HttpRequest req) async {
       return;
     }
     _responderJson(req.response, 405, {'erro': 'método não permitido'});
+    return;
+  }
+
+  if (ehParceladas) {
+    if (metodo != 'POST') {
+      _responderJson(req.response, 405, {'erro': 'método não permitido'});
+      return;
+    }
+    final json = await _lerJson(req);
+    final parcelas = loja.adicionarTransacaoParcelada(
+      descricao: _texto(json, 'descricao'),
+      tipo: _texto(json, 'tipo'),
+      valorTotalCentavos: _inteiroPrimeiro(json, ['valorTotalCentavos', 'valorCentavos']),
+      quantidadeParcelas: _inteiro(json, 'quantidadeParcelas'),
+      categoria: _texto(json, 'categoria'),
+      dataPrimeiraParcela:
+          _textoPrimeiro(json, ['dataPrimeiraParcela', 'data']),
+    );
+    await loja.salvar(caminhoDados);
+    final soma = parcelas.fold<int>(0, (acc, t) => acc + t.valorCentavos);
+    _responderJson(req.response, 201, {
+      'grupoParcelamento': parcelas.first.grupoParcelamento,
+      'valorTotalCentavos': soma,
+      'quantidadeParcelas': parcelas.length,
+      'dataPrimeiraParcela': parcelas.first.data,
+      'parcelas': parcelas.map((t) => t.toJson()).toList(),
+    });
     return;
   }
 
